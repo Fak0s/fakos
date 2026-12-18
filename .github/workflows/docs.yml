@@ -37,7 +37,7 @@ jobs:
           ORGANIZATION_NAME: ${{ github.repository_owner }}
           PROJECT_NAME: ${{ github.event.repository.name }}
         run: npm run build
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: website/build
 
@@ -49,4 +49,4 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
