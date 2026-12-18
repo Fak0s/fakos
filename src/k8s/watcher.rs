@@ -10,6 +10,7 @@ use k8s_openapi::api::core::v1::{
     Event, Namespace, Node, PersistentVolume, PersistentVolumeClaim, Secret, Service,
 };
 use k8s_openapi::api::storage::v1::{CSIDriver, StorageClass, VolumeAttachment};
+use kube::runtime::WatchStreamExt;
 use kube::runtime::watcher::{
     Config as WatchConfig, Error as WatchError, Event as WatchEvent, watcher,
 };
@@ -317,7 +318,7 @@ where
     C: Fn(&K) -> Option<(String, T)> + Send + Sync,
     P: Fn(Vec<T>) -> K8sMsg + Send + Sync,
 {
-    let mut stream = std::pin::pin!(watcher(api, config.clone()));
+    let mut stream = std::pin::pin!(watcher(api, config.clone()).default_backoff());
     let mut stable: HashMap<String, T> = HashMap::new();
     let mut init_buf: HashMap<String, T> = HashMap::new();
     let mut dirty = false;
@@ -396,5 +397,74 @@ fn api_missing(err: &kube::Error) -> bool {
             let text = other.to_string();
             text.contains("404") || text.contains("NotFound") || text.contains("no matches for")
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::SocketAddr;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use k8s_openapi::api::core::v1::Pod;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    const FORBIDDEN: &str = r#"{"kind":"Status","apiVersion":"v1","metadata":{},"status":"Failure","message":"pods is forbidden","reason":"Forbidden","code":403}"#;
+
+    async fn forbidden_api(hits: Arc<AtomicUsize>) -> SocketAddr {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
+        let addr = listener.local_addr().expect("local address");
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let hits = hits.clone();
+                tokio::spawn(async move {
+                    let mut pending = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    loop {
+                        match socket.read(&mut buf).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => pending.extend_from_slice(&buf[..n]),
+                        }
+                        while let Some(end) = pending.windows(4).position(|w| w == b"\r\n\r\n") {
+                            pending.drain(..end + 4);
+                            hits.fetch_add(1, Ordering::SeqCst);
+                            let reply = format!(
+                                "HTTP/1.1 403 Forbidden\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{FORBIDDEN}",
+                                FORBIDDEN.len()
+                            );
+                            if socket.write_all(reply.as_bytes()).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        addr
+    }
+
+    #[tokio::test]
+    async fn a_refused_list_is_retried_with_a_pause() {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let addr = forbidden_api(hits.clone()).await;
+        let config = kube::Config::new(format!("http://{addr}").parse().expect("server url"));
+        let client = Client::try_from(config).expect("client");
+        let (tx, _rx) = mpsc::channel(16);
+        let cancel = CancellationToken::new();
+        spawn_watch(
+            Api::<Pod>::all(client),
+            cancel.clone(),
+            tx,
+            convert::pod_item,
+            convert::pod_msg,
+        );
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        cancel.cancel();
+        let seen = hits.load(Ordering::SeqCst);
+        assert!(seen >= 1, "the watch never reached the server");
+        assert!(seen <= 10, "{seen} list requests in 1.5 seconds");
     }
 }
