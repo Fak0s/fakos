@@ -999,6 +999,12 @@ impl LogCompareState {
         self.panes.get_mut(self.active)
     }
 
+    pub fn holds_pod(&self, key: &str) -> bool {
+        self.panes
+            .iter()
+            .any(|pane| format!("{}/{}", pane.namespace, pane.pod) == key)
+    }
+
     pub fn focus_delta(&mut self, delta: isize) {
         if self.panes.is_empty() {
             self.active = 0;
@@ -1369,6 +1375,21 @@ mod tests {
         pane.align_to(anchor);
         assert_eq!(pane.scroll_top, 1);
         assert!(!pane.follow);
+    }
+
+    #[test]
+    fn compare_tells_similar_pod_names_apart() {
+        let mut compare = LogCompareState::default();
+        compare.panes.push(LogPane::new(
+            1,
+            "shop".into(),
+            "web-10".into(),
+            "app".into(),
+            vec!["app".into()],
+        ));
+        assert!(compare.holds_pod("shop/web-10"));
+        assert!(!compare.holds_pod("shop/web-1"));
+        assert!(!compare.holds_pod("shop/web"));
     }
 
     #[test]

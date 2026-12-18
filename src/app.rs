@@ -3158,9 +3158,7 @@ impl AppState {
             self.toast_error("Log compare holds at most 4 panes");
             return None;
         }
-        if self.compare.panes.iter().any(|pane| {
-            pane.title().starts_with(key) || format!("{}/{}", pane.namespace, pane.pod) == key
-        }) {
+        if self.compare.holds_pod(key) {
             self.toast_info("that pod is already open");
             return None;
         }
