@@ -40,10 +40,6 @@ const config = {
     },
     navbar: {
       title: 'Fakos',
-      logo: {
-        alt: 'Fakos',
-        src: 'img/logo.svg',
-      },
       items: [
         {
           type: 'docSidebar',
