@@ -493,7 +493,7 @@ fn workload(
     if name.is_empty() {
         return None;
     }
-    let total = counts.status_replicas.or(counts.spec_replicas).unwrap_or(0);
+    let total = counts.spec_replicas.or(counts.status_replicas).unwrap_or(0);
     Some(WorkloadRow {
         kind: kind.to_string(),
         namespace: namespace.clone().unwrap_or_default(),
@@ -1490,6 +1490,9 @@ fn event_time(ev: &Event) -> Option<DateTime<Utc>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use k8s_openapi::api::apps::v1::{
+        DeploymentSpec, DeploymentStatus, StatefulSetSpec, StatefulSetStatus,
+    };
     use k8s_openapi::api::core::v1::{
         ContainerStateTerminated, ContainerStateWaiting, PodSpec, PodStatus,
     };
@@ -1500,6 +1503,47 @@ mod tests {
             name: name.into(),
             ..Default::default()
         }
+    }
+
+    fn named(name: &str) -> ObjectMeta {
+        ObjectMeta {
+            name: Some(name.into()),
+            namespace: Some("shop".into()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn ready_counts_against_the_replicas_asked_for() {
+        let deployment = Deployment {
+            metadata: named("api"),
+            spec: DeploymentSpec {
+                replicas: Some(5),
+                ..Default::default()
+            },
+            status: Some(DeploymentStatus {
+                replicas: Some(2),
+                ready_replicas: Some(2),
+                ..Default::default()
+            }),
+        };
+        let (_, row) = deployment_item(&deployment).expect("deployment");
+        assert_eq!(row.ready, "2/5");
+
+        let stateful = StatefulSet {
+            metadata: named("db"),
+            spec: StatefulSetSpec {
+                replicas: Some(3),
+                ..Default::default()
+            },
+            status: Some(StatefulSetStatus {
+                replicas: 1,
+                ready_replicas: Some(1),
+                ..Default::default()
+            }),
+        };
+        let (_, row) = stateful_item(&stateful).expect("statefulset");
+        assert_eq!(row.ready, "1/3");
     }
 
     #[test]
