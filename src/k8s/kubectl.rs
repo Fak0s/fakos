@@ -21,11 +21,12 @@ pub fn prepare(line: &str, context: &str, namespace: &str) -> Result<PreparedKub
     if rest.contains(['\n', '\r', '\0']) {
         return Err("kubectl line must be a single line".into());
     }
-    let (args, shell) = tokenize(rest)?;
+    let (args, pipe_at) = tokenize(rest)?;
     if args.is_empty() {
         return Err("Type a kubectl command".into());
     }
-    if wants_tty(&args) {
+    let own = own_args(&args, pipe_at);
+    if wants_tty(own) {
         return Err("That needs a terminal. Press e for a shell in the pod".into());
     }
     let context = if context.is_empty() || context == "in-cluster" {
@@ -33,19 +34,19 @@ pub fn prepare(line: &str, context: &str, namespace: &str) -> Result<PreparedKub
     } else {
         context
     };
-    if shell {
-        let script = shell_script(context, namespace, rest, &args);
+    if pipe_at.is_some() {
+        let script = shell_script(context, namespace, rest, own);
         return Ok(PreparedKubectl {
             display: script.clone(),
             program: KubectlProgram::Shell(script),
         });
     }
     let mut full = Vec::new();
-    if !context.is_empty() && !has_context(&args) {
+    if !context.is_empty() && !has_context(own) {
         full.push("--context".to_string());
         full.push(context.to_string());
     }
-    push_namespace(&mut full, namespace, &args);
+    push_namespace(&mut full, namespace, own);
     full.extend(args);
     Ok(PreparedKubectl {
         display: display_args(&full),
@@ -165,12 +166,12 @@ fn strip_leading_kubectl(line: &str) -> &str {
     trimmed
 }
 
-fn tokenize(input: &str) -> Result<(Vec<String>, bool), String> {
+fn tokenize(input: &str) -> Result<(Vec<String>, Option<usize>), String> {
     let mut args = Vec::new();
     let mut cur = String::new();
     let mut chars = input.chars().peekable();
     let mut quote: Option<char> = None;
-    let mut shell = false;
+    let mut pipe_at: Option<usize> = None;
     let mut token = false;
     while let Some(ch) = chars.next() {
         if let Some(q) = quote {
@@ -204,11 +205,11 @@ fn tokenize(input: &str) -> Result<(Vec<String>, bool), String> {
                 }
             }
             '|' | '>' | '<' => {
-                shell = true;
                 if token {
                     args.push(std::mem::take(&mut cur));
                     token = false;
                 }
+                pipe_at.get_or_insert(args.len());
             }
             ';' | '&' | '`' | '$' => {
                 return Err("pipes and redirects work; other shell syntax does not".into());
@@ -225,7 +226,15 @@ fn tokenize(input: &str) -> Result<(Vec<String>, bool), String> {
     if token {
         args.push(cur);
     }
-    Ok((args, shell))
+    Ok((args, pipe_at))
+}
+
+fn own_args(args: &[String], pipe_at: Option<usize>) -> &[String] {
+    let own = pipe_at.and_then(|end| args.get(..end)).unwrap_or(args);
+    match own.iter().position(|arg| arg == "--") {
+        Some(end) => own.get(..end).unwrap_or(own),
+        None => own,
+    }
 }
 
 fn wants_tty(args: &[String]) -> bool {
@@ -341,6 +350,68 @@ mod tests {
             }
             KubectlProgram::Args(_) => panic!("expected shell"),
         }
+    }
+
+    #[test]
+    fn flags_after_a_pipe_belong_to_the_next_command() {
+        for line in [
+            "get pods | head -n 5",
+            "get pods | grep -A 2 api",
+            "get pods | sort -t / -k 2",
+        ] {
+            let prepared = prepare(line, "prod", "payments").unwrap();
+            match prepared.program {
+                KubectlProgram::Shell(script) => {
+                    assert_eq!(
+                        script,
+                        format!("kubectl --context 'prod' -n 'payments' {line}")
+                    );
+                }
+                KubectlProgram::Args(_) => panic!("expected shell"),
+            }
+        }
+    }
+
+    #[test]
+    fn keeps_a_namespace_set_before_a_pipe() {
+        let prepared = prepare("get pods -n kube-system | head -n 5", "prod", "payments").unwrap();
+        match prepared.program {
+            KubectlProgram::Shell(script) => {
+                assert_eq!(
+                    script,
+                    "kubectl --context 'prod' get pods -n kube-system | head -n 5"
+                );
+            }
+            KubectlProgram::Args(_) => panic!("expected shell"),
+        }
+    }
+
+    #[test]
+    fn flags_after_a_double_dash_belong_to_the_container() {
+        let prepared =
+            prepare("exec api -- tail -n 5 /var/log/app.log", "prod", "payments").unwrap();
+        match prepared.program {
+            KubectlProgram::Args(args) => {
+                assert_eq!(
+                    args,
+                    vec![
+                        "--context",
+                        "prod",
+                        "-n",
+                        "payments",
+                        "exec",
+                        "api",
+                        "--",
+                        "tail",
+                        "-n",
+                        "5",
+                        "/var/log/app.log"
+                    ]
+                );
+            }
+            KubectlProgram::Shell(_) => panic!("expected args"),
+        }
+        assert!(prepare("exec api -- ls -t /tmp", "prod", "payments").is_ok());
     }
 
     #[test]
