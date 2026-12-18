@@ -1,0 +1,14 @@
+/target/
+/dist/
+
+**/*.rs.bk
+*.log
+.DS_Store
+.cursor/
+.idea/
+.vscode/
+*.swp
+*~
+website/node_modules/
+website/build/
+website/.docusaurus/

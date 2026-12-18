@@ -1,0 +1,38 @@
+{
+  "name": "fakos-docs",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "start": "node ./scripts/docusaurus.mjs start",
+    "build": "node ./scripts/docusaurus.mjs build",
+    "serve": "node ./scripts/docusaurus.mjs serve",
+    "clear": "node ./scripts/docusaurus.mjs clear"
+  },
+  "dependencies": {
+    "@docusaurus/core": "3.10.2",
+    "@docusaurus/preset-classic": "3.10.2",
+    "@mdx-js/react": "3.1.1",
+    "clsx": "2.1.1",
+    "prism-react-renderer": "2.4.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@docusaurus/module-type-aliases": "3.10.2"
+  },
+  "engines": {
+    "node": ">=27.0.0-0"
+  },
+  "browserslist": {
+    "production": [
+      ">0.5%",
+      "not dead",
+      "not op_mini all"
+    ],
+    "development": [
+      "last 3 chrome version",
+      "last 3 firefox version",
+      "last 5 safari version"
+    ]
+  }
+}
