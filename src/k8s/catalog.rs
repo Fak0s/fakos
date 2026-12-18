@@ -115,8 +115,40 @@ async fn discover(client: &kube::Client) -> anyhow::Result<Vec<ApiKind>> {
     Ok(rows)
 }
 
+const BUILTIN_GROUPS: &[&str] = &[
+    "admissionregistration.k8s.io",
+    "apiextensions.k8s.io",
+    "apiregistration.k8s.io",
+    "apps",
+    "authentication.k8s.io",
+    "authorization.k8s.io",
+    "autoscaling",
+    "batch",
+    "certificates.k8s.io",
+    "coordination.k8s.io",
+    "discovery.k8s.io",
+    "events.k8s.io",
+    "flowcontrol.apiserver.k8s.io",
+    "internal.apiserver.k8s.io",
+    "lifecycle.k8s.io",
+    "networking.k8s.io",
+    "node.k8s.io",
+    "policy",
+    "rbac.authorization.k8s.io",
+    "resource.k8s.io",
+    "scheduling.k8s.io",
+    "storage.k8s.io",
+    "storagemigration.k8s.io",
+];
+
+const AGGREGATED_GROUPS: &[&str] = &[
+    "metrics.k8s.io",
+    "custom.metrics.k8s.io",
+    "external.metrics.k8s.io",
+];
+
 fn is_crd(group: &str) -> bool {
-    !group.is_empty() && !group.ends_with(".k8s.io")
+    !group.is_empty() && !BUILTIN_GROUPS.contains(&group) && !AGGREGATED_GROUPS.contains(&group)
 }
 
 enum WatchStop {
@@ -304,5 +336,38 @@ fn status_code(err: &kube::Error, code: u16) -> bool {
     match err {
         kube::Error::Api(resp) => resp.code == code,
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builtin_groups_are_not_custom_resources() {
+        for group in [
+            "",
+            "apps",
+            "batch",
+            "autoscaling",
+            "policy",
+            "networking.k8s.io",
+            "rbac.authorization.k8s.io",
+            "metrics.k8s.io",
+        ] {
+            assert!(!is_crd(group), "{group:?}");
+        }
+    }
+
+    #[test]
+    fn groups_added_by_a_crd_are_custom_resources() {
+        for group in [
+            "cert-manager.io",
+            "gateway.networking.k8s.io",
+            "snapshot.storage.k8s.io",
+            "autoscaling.k8s.io",
+        ] {
+            assert!(is_crd(group), "{group:?}");
+        }
     }
 }
