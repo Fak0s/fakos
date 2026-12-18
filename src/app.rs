@@ -352,6 +352,7 @@ pub struct AppState {
     pub command_container: String,
     pub command_lines: Vec<String>,
     command_partial: String,
+    command_after_cr: bool,
     pub command_scroll: usize,
     pub command_running: bool,
     command_follow: bool,
@@ -499,6 +500,7 @@ impl AppState {
             command_container: String::new(),
             command_lines: Vec::new(),
             command_partial: String::new(),
+            command_after_cr: false,
             command_scroll: 0,
             command_running: false,
             command_follow: true,
@@ -1764,6 +1766,7 @@ impl AppState {
     fn begin_command_output(&mut self) {
         self.command_lines.clear();
         self.command_partial.clear();
+        self.command_after_cr = false;
         self.command_scroll = 0;
         self.command_running = true;
         self.command_follow = true;
@@ -1843,15 +1846,13 @@ impl AppState {
     }
 
     fn append_command_output(&mut self, chunk: &str) {
-        for ch in strip_ansi(chunk).chars() {
-            match ch {
-                '\n' => {
-                    let line = std::mem::take(&mut self.command_partial);
-                    self.push_command_line(line);
-                }
-                '\r' => self.command_partial.clear(),
-                other => self.command_partial.push(other),
-            }
+        let lines = split_output(
+            &mut self.command_partial,
+            &mut self.command_after_cr,
+            &strip_ansi(chunk),
+        );
+        for line in lines {
+            self.push_command_line(line);
         }
     }
 
@@ -3847,6 +3848,24 @@ fn strip_ansi(input: &str) -> String {
     out
 }
 
+fn split_output(partial: &mut String, after_cr: &mut bool, chunk: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    for ch in chunk.chars() {
+        let returned = std::mem::replace(after_cr, false);
+        match ch {
+            '\n' => lines.push(std::mem::take(partial)),
+            '\r' => *after_cr = true,
+            other => {
+                if returned {
+                    partial.clear();
+                }
+                partial.push(other);
+            }
+        }
+    }
+    lines
+}
+
 fn load_config() -> UserConfig {
     let Some(path) = config_path() else {
         return default_config();
@@ -3902,5 +3921,44 @@ fn saved_from_pane(pane: &LogPane) -> SavedPane {
         wrap: pane.wrap,
         show_ts: pane.show_ts,
         previous: pane.previous,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn feed(chunks: &[&str]) -> (Vec<String>, String) {
+        let mut partial = String::new();
+        let mut after_cr = false;
+        let mut lines = Vec::new();
+        for chunk in chunks {
+            lines.extend(split_output(&mut partial, &mut after_cr, chunk));
+        }
+        (lines, partial)
+    }
+
+    #[test]
+    fn crlf_ends_a_line_and_keeps_its_text() {
+        let (lines, rest) = feed(&["HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\nok\n"]);
+        assert_eq!(
+            lines,
+            vec!["HTTP/1.1 200 OK", "Content-Type: text/plain", "", "ok"]
+        );
+        assert!(rest.is_empty());
+    }
+
+    #[test]
+    fn crlf_split_between_chunks_is_one_line_end() {
+        let (lines, rest) = feed(&["HTTP/1.1 200 OK\r", "\nok\n"]);
+        assert_eq!(lines, vec!["HTTP/1.1 200 OK", "ok"]);
+        assert!(rest.is_empty());
+    }
+
+    #[test]
+    fn a_lone_carriage_return_restarts_the_line() {
+        let (lines, rest) = feed(&["10%\r50%\r100%\ndone"]);
+        assert_eq!(lines, vec!["100%"]);
+        assert_eq!(rest, "done");
     }
 }
